@@ -1,0 +1,218 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {uid} (matches Firebase Auth UID)
+    // Fields:
+    //   - uid: string (optional, immutable, == uid)
+    //   - name: string (required, 1..100 chars)
+    //   - email: string (required, valid email, <= 254 chars)
+    //   - role: string (required, 'citizen' | 'officer', immutable on update; must be 'citizen' on self-create)
+    //   - city: string (required, 1..100 chars)
+    //   - ward: string (required, 1..100 chars)
+    //   - createdAt: number | timestamp (optional, immutable)
+    //
+    // Collection: civic_reports
+    // Document ID: {reportId}
+    // Fields:
+    //   - id: string (optional, immutable, 1..64 chars)
+    //   - citizenUid: string (required, immutable, == request.auth.uid on create)
+    //   - citizenName: string (optional, 1..100 chars)
+    //   - city: string (optional, 1..100 chars)
+    //   - state: string (optional, 1..100 chars)
+    //   - ward: string (optional, 1..100 chars)
+    //   - category: string (required, 'drain_chokepoint' | 'waterlogging' | 'overcharge_flag' | 'sanitation_waste' | 'road_hazard')
+    //   - severity: string (required, 'critical' | 'high' | 'normal')
+    //   - status: string (required, 'open' | 'in_progress' | 'resolved'; must be 'open' on create)
+    //   - lat: number (required, -90..90)
+    //   - lng: number (required, -180..180)
+    //   - geohash: string (optional, 1..32 chars)
+    //   - citizenNote: string (optional, 0..2000 chars)
+    //   - detectedLanguage: string (optional, 1..32 chars)
+    //   - englishSummary: string (optional, 1..2000 chars)
+    //   - recommendedAction: string (optional, 1..1000 chars)
+    //   - aiMode: string (optional, 1..64 chars)
+    //   - beforePhotoUrl: string | null (optional, <= 250000 chars if string; supports compressed base64 data URLs)
+    //   - photoUrl: string | null (optional, <= 250000 chars if string; supports compressed base64 data URLs)
+    //   - afterPhotoUrl: string | null (optional, <= 250000 chars; required non-empty string <= 250000 chars when status == 'resolved')
+    //   - resolutionNote: string | null (optional, <= 2000 chars if string)
+    //   - createdAt: number | timestamp (optional, immutable)
+    //   - resolvedAt: number | timestamp | null (optional)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isOfficer() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'officer';
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidNullableString(data, field, minLen, maxLen) {
+      return !(field in data) || data[field] == null || isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidOptionalTimeValue(data, field) {
+      return !(field in data) || data[field] is number || data[field] is timestamp;
+    }
+
+    function isValidNullableTimeValue(data, field) {
+      return !(field in data) || data[field] == null || data[field] is number || data[field] is timestamp;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      return hasOnlyAllowedFields([
+          'uid', 'name', 'email', 'role', 'city', 'ward', 'createdAt'
+        ]) &&
+        hasRequiredFields(['name', 'email', 'role', 'city', 'ward']) &&
+        (!('uid' in data) || (data.uid is string && data.uid == uid)) &&
+        isValidString(data.name, 1, 100) &&
+        isValidEmail(data.email) &&
+        data.role in ['citizen', 'officer'] &&
+        isValidString(data.city, 1, 100) &&
+        isValidString(data.ward, 1, 100) &&
+        isValidOptionalTimeValue(data, 'createdAt');
+    }
+
+    function isValidCivicReport(data) {
+      return hasOnlyAllowedFields([
+          'id', 'citizenUid', 'citizenName', 'city', 'state', 'ward', 'category',
+          'severity', 'status', 'lat', 'lng', 'geohash', 'citizenNote',
+          'detectedLanguage', 'englishSummary', 'recommendedAction',
+          'aiMode', 'beforePhotoUrl', 'photoUrl', 'afterPhotoUrl',
+          'resolutionNote', 'createdAt', 'resolvedAt'
+        ]) &&
+        hasRequiredFields([
+          'citizenUid', 'category', 'severity', 'status', 'lat', 'lng'
+        ]) &&
+        isValidOptionalString(data, 'id', 1, 64) &&
+        isValidString(data.citizenUid, 1, 128) &&
+        isValidOptionalString(data, 'citizenName', 1, 100) &&
+        isValidOptionalString(data, 'city', 1, 100) &&
+        isValidOptionalString(data, 'state', 1, 100) &&
+        isValidOptionalString(data, 'ward', 1, 100) &&
+        data.category in [
+          'drain_chokepoint',
+          'waterlogging',
+          'overcharge_flag',
+          'sanitation_waste',
+          'road_hazard'
+        ] &&
+        data.severity in ['critical', 'high', 'normal'] &&
+        data.status in ['open', 'in_progress', 'resolved'] &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        isValidOptionalString(data, 'geohash', 1, 32) &&
+        isValidOptionalString(data, 'citizenNote', 0, 2000) &&
+        isValidOptionalString(data, 'detectedLanguage', 1, 32) &&
+        isValidOptionalString(data, 'englishSummary', 1, 2000) &&
+        isValidOptionalString(data, 'recommendedAction', 1, 1000) &&
+        isValidOptionalString(data, 'aiMode', 1, 64) &&
+        isValidNullableString(data, 'beforePhotoUrl', 1, 250000) &&
+        isValidNullableString(data, 'photoUrl', 1, 250000) &&
+        isValidNullableString(data, 'afterPhotoUrl', 1, 250000) &&
+        isValidNullableString(data, 'resolutionNote', 0, 2000) &&
+        isValidOptionalTimeValue(data, 'createdAt') &&
+        isValidNullableTimeValue(data, 'resolvedAt');
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      // Users can read their own profile; officers can read user profiles
+      allow read: if isOwner(uid) || isOfficer();
+
+      // Self-registration is strictly locked to 'citizen' role to prevent privilege escalation
+      allow create: if isOwner(uid) &&
+        isValidUser(request.resource.data, uid) &&
+        request.resource.data.role == 'citizen';
+
+      // Users can update their own profile, but cannot escalate/change their role or immutable fields
+      allow update: if isOwner(uid) &&
+        isValidUser(request.resource.data, uid) &&
+        request.resource.data.role == resource.data.role &&
+        areImmutableFieldsUnchanged(['uid', 'role', 'createdAt']);
+
+      allow delete: if false;
+    }
+
+    match /civic_reports/{reportId} {
+      // Authenticated citizens can view Safe City Map, Monsoon Watch, and their own reports; officers can view all
+      allow read: if isAuthenticated();
+
+      // Authenticated citizens can file new 'open' reports under their own UID
+      allow create: if isAuthenticated() &&
+        isValidCivicReport(request.resource.data) &&
+        request.resource.data.citizenUid == request.auth.uid &&
+        request.resource.data.status == 'open';
+
+      // Only Municipal Ward Officers can update ticket status, upload afterPhotoUrl, or add resolutionNote.
+      // Resolving a ticket requires a non-empty afterPhotoUrl string (up to 250000 chars).
+      allow update: if isOfficer() &&
+        isValidCivicReport(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'citizenUid', 'createdAt']) &&
+        (
+          request.resource.data.status != 'resolved' ||
+          (request.resource.data.afterPhotoUrl is string &&
+           request.resource.data.afterPhotoUrl.size() > 0 &&
+           request.resource.data.afterPhotoUrl.size() <= 250000)
+        );
+
+      allow delete: if false;
+    }
+
+    // Default deny all other collections and paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
