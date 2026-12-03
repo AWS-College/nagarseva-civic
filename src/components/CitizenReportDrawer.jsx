@@ -3,38 +3,49 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
-  Crosshair,
+  IndianRupee,
   Loader2,
   MapPin,
   Send,
-  Sparkles,
   CheckCircle2,
   AlertTriangle,
   X,
 } from 'lucide-react';
-import { CITIES, ISSUE_CATEGORIES, SAMPLE_MULTILINGUAL_NOTES } from '../data/seedData';
+import { ISSUE_CATEGORIES } from '../data/seedData';
+import { getMunicipalityById, getWardsForMunicipality } from '../data/wardsData';
 import { classifyCivicIssue } from '../lib/aiTriage';
-import { encodeGeohash } from '../lib/geohash';
 import { createCivicIssue } from '../services/civicStore';
 import { useAuth } from '../context/AuthContext';
+import WardSelector from './WardSelector';
 
 export default function CitizenReportDrawer({
   isOpen,
   onToggle,
   onClose,
   defaultCity,
+  lockedCity = null,
   mapCenter,
+  prefillData,
+  onRequireAuth,
   onIssueCreated,
 }) {
   const { currentUser } = useAuth();
-  const [city, setCity] = useState(defaultCity && defaultCity !== 'all' ? defaultCity : 'Kolkata');
-  const [ward, setWard] = useState(currentUser?.ward || '');
-  const [category, setCategory] = useState('drain_chokepoint');
+  const initialMuni = getMunicipalityById(
+    lockedCity || (defaultCity && defaultCity !== 'all' ? defaultCity : 'kolkata')
+  );
+  const initialWards = getWardsForMunicipality(initialMuni.id);
+
+  const [municipalityId, setMunicipalityId] = useState(initialMuni.id);
+  const [wardNo, setWardNo] = useState(initialWards[0]?.wardNo || 1);
+  const [wardArea, setWardArea] = useState(initialWards[0]?.area || initialMuni.city);
+  const [category, setCategory] = useState('waterlogging');
   const [coords, setCoords] = useState({
-    lat: mapCenter?.[0] ?? 22.5512,
-    lng: mapCenter?.[1] ?? 88.3529,
+    lat: mapCenter?.[0] ?? initialMuni.center[0],
+    lng: mapCenter?.[1] ?? initialMuni.center[1],
   });
-  const [gpsStatus, setGpsStatus] = useState('ready');
+  const [gpsLocked, setGpsLocked] = useState(false);
+  const [amountPaid, setAmountPaid] = useState('');
+  const [officialRate, setOfficialRate] = useState('');
   const [photoFile, setPhotoFile] = useState(null);
   const [photoPreview, setPhotoPreview] = useState(null);
   const [note, setNote] = useState('');
@@ -44,19 +55,45 @@ export default function CitizenReportDrawer({
   const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
-    if (defaultCity && defaultCity !== 'all') {
-      setCity(defaultCity);
+    const target = lockedCity || (defaultCity && defaultCity !== 'all' ? defaultCity : null);
+    if (target) {
+      const m = getMunicipalityById(target);
+      const wList = getWardsForMunicipality(m.id);
+      setMunicipalityId(m.id);
+      if (wList[0]) {
+        setWardNo(wList[0].wardNo);
+        setWardArea(wList[0].area);
+      }
     }
-  }, [defaultCity]);
+  }, [defaultCity, lockedCity]);
 
   useEffect(() => {
-    if (mapCenter?.[0] && mapCenter?.[1] && gpsStatus !== 'captured') {
+    if (prefillData) {
+      if (prefillData.municipalityId) {
+        const m = getMunicipalityById(prefillData.municipalityId);
+        const wList = getWardsForMunicipality(m.id);
+        setMunicipalityId(m.id);
+        if (wList[0]) {
+          setWardNo(wList[0].wardNo);
+          setWardArea(wList[0].area);
+        }
+        setCoords({ lat: m.center[0], lng: m.center[1] });
+      }
+      if (prefillData.category) setCategory(prefillData.category);
+      if (prefillData.amountPaid != null) setAmountPaid(String(prefillData.amountPaid));
+      if (prefillData.officialRate != null) setOfficialRate(String(prefillData.officialRate));
+      if (prefillData.description) setNote(prefillData.description);
+    }
+  }, [prefillData]);
+
+  useEffect(() => {
+    if (mapCenter?.[0] && mapCenter?.[1] && !gpsLocked) {
       setCoords({
         lat: Number(mapCenter[0].toFixed(6)),
         lng: Number(mapCenter[1].toFixed(6)),
       });
     }
-  }, [mapCenter, gpsStatus]);
+  }, [mapCenter, gpsLocked]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -67,32 +104,17 @@ export default function CitizenReportDrawer({
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, onClose]);
 
-  const handleCaptureGps = () => {
-    setErrorMsg('');
-    if (!navigator.geolocation) {
-      setCoords({ lat: mapCenter[0], lng: mapCenter[1] });
-      setGpsStatus('fallback');
-      return;
+  const handleWardSelectionChange = (sel) => {
+    if (sel.municipalityId) setMunicipalityId(sel.municipalityId);
+    if (sel.wardNo) setWardNo(sel.wardNo);
+    if (sel.wardArea) setWardArea(sel.wardArea);
+    if (sel.coordinates) {
+      setCoords({
+        lat: Number(sel.coordinates.lat.toFixed(6)),
+        lng: Number(sel.coordinates.lng.toFixed(6)),
+      });
+      setGpsLocked(true);
     }
-
-    setGpsStatus('locating');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setCoords({
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-        });
-        setGpsStatus('captured');
-      },
-      () => {
-        setCoords({
-          lat: Number((mapCenter?.[0] ?? 22.5512).toFixed(6)),
-          lng: Number((mapCenter?.[1] ?? 88.3529).toFixed(6)),
-        });
-        setGpsStatus('fallback');
-      },
-      { enableHighAccuracy: true, timeout: 6000 }
-    );
   };
 
   const handlePhotoChange = (e) => {
@@ -104,39 +126,64 @@ export default function CitizenReportDrawer({
     reader.readAsDataURL(file);
   };
 
-  const handleUseSampleNote = (lang) => {
+  const NOTE_PLACEHOLDERS = {
+    bn: 'বাংলায় আপনার সমস্যার বিবরণ লিখুন...',
+    hi: 'हिन्दी में अपनी समस्या का विवरण लिखें...',
+    en: 'Describe the issue in English...',
+  };
+
+  const handleSelectNoteLanguage = (lang) => {
     setNoteLang(lang);
-    setNote(SAMPLE_MULTILINGUAL_NOTES[lang]);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMsg('');
 
+    if (!currentUser) {
+      if (onRequireAuth) onRequireAuth();
+      return;
+    }
+
     if (!note.trim() && !photoFile) {
-      setErrorMsg('Please enter a note (Bengali, Hindi, or English) or attach a site photo.');
+      setErrorMsg('Please enter a description (Bengali, Hindi, or English) or attach a site photo.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const cityMeta = CITIES.find((c) => c.id === city);
+      const muni = getMunicipalityById(lockedCity || municipalityId);
+      const displayWard = `Ward ${wardNo} · ${wardArea}`;
+      const numPaid = amountPaid !== '' ? Number(amountPaid) : null;
+      const numOfficial = officialRate !== '' ? Number(officialRate) : null;
+      const isOvercharged =
+        category === 'parking_overcharge' &&
+        (numPaid != null && numOfficial != null ? numPaid > numOfficial : true);
+
       const aiResult = await classifyCivicIssue({
         note: note.trim(),
         category,
         imageFile: photoFile,
-        city,
-        ward: ward.trim() || `${city} Citizen Pin`,
+        city: muni.city,
+        ward: displayWard,
       });
 
       const created = await createCivicIssue({
-        city,
-        state: cityMeta?.state || 'West Bengal',
-        ward: ward.trim() || `${city} Ward Pin`,
+        municipalityId: muni.id,
+        municipalityName: muni.name,
+        city: muni.city,
+        state: muni.state,
+        wardNo,
+        wardArea,
+        ward: displayWard,
         category,
         lat: coords.lat,
         lng: coords.lng,
         citizenNote: note.trim(),
+        description: note.trim(),
+        amountPaid: numPaid,
+        officialRate: numOfficial,
+        isOvercharged,
         citizenUid: currentUser?.uid,
         citizenName: currentUser?.name,
         photoFile,
@@ -152,47 +199,59 @@ export default function CitizenReportDrawer({
       });
 
       setNote('');
+      setAmountPaid('');
+      setOfficialRate('');
       setPhotoFile(null);
       setPhotoPreview(null);
       if (onIssueCreated) onIssueCreated(created);
     } catch (err) {
-      setErrorMsg(err.message || 'Failed to submit civic report.');
+      setErrorMsg(err.message || 'Failed to submit civic complaint.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const currentGeohash = encodeGeohash(coords.lat, coords.lng);
-
   return (
-    <div className="fixed inset-x-0 bottom-0 z-30 pointer-events-none flex justify-center px-2 sm:px-4">
+    <div
+      className={`${
+        isOpen ? 'fixed inset-x-0 bottom-0 z-40' : 'sticky bottom-0 z-30 mt-4'
+      } pointer-events-none flex justify-center px-2 sm:px-4`}
+    >
       <div className="pointer-events-auto w-full max-w-2xl bg-white dark:bg-slate-900 rounded-t-3xl shadow-2xl border border-slate-200/90 dark:border-slate-700/80 overflow-hidden transition-all duration-300">
         {/* Drawer Handle Header */}
         <div className="w-full px-4 sm:px-5 py-3 bg-slate-900 dark:bg-slate-950 text-white flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onToggle}
+            onClick={() => {
+              if (!currentUser && onRequireAuth) {
+                onRequireAuth();
+                return;
+              }
+              onToggle();
+            }}
             className="flex-1 flex items-center gap-3 text-left cursor-pointer"
           >
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
             <div>
               <p className="text-sm font-display font-bold leading-tight">
-                Report Civic Issue
+                Report Civic Issue or Fare Overcharge
               </p>
               <p className="text-[11px] text-slate-300">
-                GPS + Photo + Bengali / Hindi / English · AI Triage
+                All Wards + GPS + AI Triage
               </p>
             </div>
           </button>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 px-2.5 py-1 rounded-full">
-              <Sparkles className="w-3 h-3" />
-              AI Logic
-            </span>
             <button
               type="button"
-              onClick={onToggle}
+              onClick={() => {
+                if (!currentUser && onRequireAuth) {
+                  onRequireAuth();
+                  return;
+                }
+                onToggle();
+              }}
               aria-label={isOpen ? 'Collapse drawer' : 'Expand drawer'}
               className="p-1.5 rounded-full hover:bg-slate-800 text-slate-300 cursor-pointer transition-colors"
             >
@@ -219,7 +278,7 @@ export default function CitizenReportDrawer({
         {isOpen && (
           <form
             onSubmit={handleSubmit}
-            className="p-4 sm:p-5 max-h-[70vh] overflow-y-auto space-y-4 bg-white dark:bg-slate-900"
+            className="p-4 sm:p-5 max-h-[72vh] overflow-y-auto space-y-4 bg-white dark:bg-slate-900"
           >
             {aiFeedback && (
               <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100 space-y-1.5">
@@ -244,7 +303,7 @@ export default function CitizenReportDrawer({
                   <strong>AI Summary:</strong> {aiFeedback.englishSummary}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                  Geohash: {aiFeedback.geohash} · Mode:{' '}
+                  Mode:{' '}
                   {aiFeedback.aiMode === 'firebase_ai_logic'
                     ? 'Firebase AI Logic'
                     : 'Local AI Fallback'}
@@ -259,66 +318,20 @@ export default function CitizenReportDrawer({
               </div>
             )}
 
-            {/* Step 1: GPS & City/Ward */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    1. GPS Coordinates
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCaptureGps}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 cursor-pointer"
-                  >
-                    {gpsStatus === 'locating' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Crosshair className="w-3.5 h-3.5" />
-                    )}
-                    Capture GPS
-                  </button>
-                </div>
-                <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 font-mono">
-                  <MapPin className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>
-                    {coords.lat.toFixed(4)}, {coords.lng.toFixed(4)}
-                  </span>
-                  <span className="text-[10px] bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 rounded">
-                    #{currentGeohash.slice(0, 7)}
-                  </span>
-                </div>
-                {gpsStatus === 'fallback' && (
-                  <p className="text-[10px] text-amber-600 dark:text-amber-400">
-                    Using map center coordinates (GPS unavailable in browser).
-                  </p>
-                )}
-              </div>
-
-              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 space-y-2">
-                <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  City & Ward
+            {/* Step 1: Cascading Searchable WardSelector + GPS Auto-Detect */}
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
+              <WardSelector
+                municipalityId={municipalityId}
+                lockedMunicipalityId={lockedCity}
+                wardNo={wardNo}
+                wardArea={wardArea}
+                onChange={handleWardSelectionChange}
+              />
+              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                  {coords.lat.toFixed(4)}, {coords.lng.toFixed(4)}
                 </span>
-                <div className="flex gap-2">
-                  <select
-                    value={city}
-                    onChange={(e) => setCity(e.target.value)}
-                    className="w-1/2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-                  >
-                    {CITIES.filter((c) => c.id !== 'all').map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.id}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    value={ward}
-                    onChange={(e) => setWard(e.target.value)}
-                    placeholder="Ward / Landmark"
-                    className="w-1/2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-                  />
-                </div>
               </div>
             </div>
 
@@ -348,6 +361,44 @@ export default function CitizenReportDrawer({
               </div>
             </div>
 
+            {/* Optional Fare Fields for Parking Overcharge */}
+            {category === 'parking_overcharge' && (
+              <div className="grid grid-cols-2 gap-3 p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 mb-1">
+                    Amount Paid (₹)
+                  </label>
+                  <div className="relative">
+                    <IndianRupee className="w-3.5 h-3.5 text-amber-600 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="number"
+                      min="0"
+                      value={amountPaid}
+                      onChange={(e) => setAmountPaid(e.target.value)}
+                      placeholder="e.g., 50"
+                      className="w-full pl-7 pr-3 py-1.5 text-xs font-bold rounded-xl border border-amber-200 dark:border-amber-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 mb-1">
+                    Official Rate (₹)
+                  </label>
+                  <div className="relative">
+                    <IndianRupee className="w-3.5 h-3.5 text-emerald-600 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="number"
+                      min="0"
+                      value={officialRate}
+                      onChange={(e) => setOfficialRate(e.target.value)}
+                      placeholder="e.g., 20"
+                      className="w-full pl-7 pr-3 py-1.5 text-xs font-bold rounded-xl border border-amber-200 dark:border-amber-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Step 3: Photo Upload + Multilingual Note */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <label className="sm:col-span-1 flex flex-col items-center justify-center p-3 rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-emerald-400 bg-slate-50/70 dark:bg-slate-800/60 cursor-pointer transition-colors min-h-[112px]">
@@ -363,7 +414,7 @@ export default function CitizenReportDrawer({
                     <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                       Upload Photo
                     </p>
-                    <p className="text-[10px] text-slate-400">Firebase Storage</p>
+                    <p className="text-[10px] text-slate-400">Compressed Instant Save</p>
                   </div>
                 )}
                 <input
@@ -389,13 +440,13 @@ export default function CitizenReportDrawer({
                       <button
                         key={l.code}
                         type="button"
-                        onClick={() => handleUseSampleNote(l.code)}
+                        onClick={() => handleSelectNoteLanguage(l.code)}
                         className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border cursor-pointer transition-colors ${
                           noteLang === l.code
                             ? 'bg-slate-900 dark:bg-emerald-500 text-white border-slate-900 dark:border-emerald-500'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
                         }`}
-                        title={`Insert sample ${l.label} note`}
+                        title={`Switch note language to ${l.label}`}
                       >
                         {l.label}
                       </button>
@@ -406,7 +457,7 @@ export default function CitizenReportDrawer({
                   rows={3}
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="Describe the issue in Bengali, Hindi, or English..."
+                  placeholder={NOTE_PLACEHOLDERS[noteLang] || NOTE_PLACEHOLDERS.en}
                   className="w-full text-xs sm:text-sm rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
                 />
               </div>
@@ -420,12 +471,12 @@ export default function CitizenReportDrawer({
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Running AI Triage & Saving Geohash...
+                  Running AI Triage &amp; Saving Complaint...
                 </>
               ) : (
                 <>
                   <Send className="w-4 h-4" />
-                  Submit Civic Report
+                  Submit Civic Complaint
                 </>
               )}
             </button>

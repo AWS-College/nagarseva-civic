@@ -15,11 +15,11 @@ function RootRedirect() {
   const { currentUser, loading } = useAuth();
   if (loading) return null;
   if (currentUser?.role === 'officer') return <Navigate to="/dashboard" replace />;
-  if (currentUser?.role === 'citizen') return <Navigate to="/citizen" replace />;
-  return <Navigate to="/login" replace />;
+  return <Navigate to="/citizen" replace />;
 }
 
 function AppShell() {
+  const { currentUser } = useAuth();
   const [issues, setIssues] = useState([]);
   const [selectedCity, setSelectedCity] = useState('Kolkata');
   const [theme, setTheme] = useState(() => {
@@ -28,6 +28,19 @@ function AppShell() {
     }
     return 'light';
   });
+
+  const lockedCity = currentUser?.city || null;
+
+  useEffect(() => {
+    if (lockedCity) {
+      setSelectedCity(lockedCity);
+    }
+  }, [lockedCity]);
+
+  const handleCityChange = (nextCity) => {
+    if (lockedCity) return;
+    setSelectedCity(nextCity);
+  };
 
   useEffect(() => {
     const root = document.documentElement;
@@ -57,7 +70,8 @@ function AppShell() {
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 transition-colors duration-200">
       <Navbar
         selectedCity={selectedCity}
-        onCityChange={setSelectedCity}
+        onCityChange={handleCityChange}
+        lockedCity={lockedCity}
         cities={CITIES}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -70,13 +84,12 @@ function AppShell() {
           <Route
             path="/citizen"
             element={
-              <ProtectedRoute allowedRole="citizen" redirectTo="/login">
-                <CitizenView
-                  issues={issues}
-                  selectedCity={selectedCity}
-                  onCityChange={setSelectedCity}
-                />
-              </ProtectedRoute>
+              <CitizenView
+                issues={issues}
+                selectedCity={selectedCity}
+                onCityChange={handleCityChange}
+                lockedCity={lockedCity}
+              />
             }
           />
           <Route
@@ -86,7 +99,7 @@ function AppShell() {
                 <OfficerDashboard
                   issues={issues}
                   selectedCity={selectedCity}
-                  onCityChange={setSelectedCity}
+                  onCityChange={handleCityChange}
                 />
               </ProtectedRoute>
             }

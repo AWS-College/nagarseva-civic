@@ -18,32 +18,75 @@ service cloud.firestore {
     //   - ward: string (required, 1..100 chars)
     //   - createdAt: number | timestamp (optional, immutable)
     //
-    // Collection: civic_reports
-    // Document ID: {reportId}
+    // Collection: complaints
+    // Document ID: {complaintId}
     // Fields:
     //   - id: string (optional, immutable, 1..64 chars)
     //   - citizenUid: string (required, immutable, == request.auth.uid on create)
     //   - citizenName: string (optional, 1..100 chars)
+    //   - municipalityId: string (required, 1..100 chars)
+    //   - municipalityName: string (required, 1..150 chars)
+    //   - wardNo: number (required, 0..10000)
+    //   - wardArea: string (required, 1..150 chars)
     //   - city: string (optional, 1..100 chars)
     //   - state: string (optional, 1..100 chars)
     //   - ward: string (optional, 1..100 chars)
-    //   - category: string (required, 'drain_chokepoint' | 'waterlogging' | 'overcharge_flag' | 'sanitation_waste' | 'road_hazard')
-    //   - severity: string (required, 'critical' | 'high' | 'normal')
-    //   - status: string (required, 'open' | 'in_progress' | 'resolved'; must be 'open' on create)
-    //   - lat: number (required, -90..90)
-    //   - lng: number (required, -180..180)
+    //   - category: string (required, 'waterlogging' | 'parking_overcharge' | 'drain_chokepoint' | 'sanitation_waste' | 'road_hazard')
+    //   - severity: string (optional, 'critical' | 'high' | 'normal')
+    //   - description: string (required, 0..2000 chars)
+    //   - isOvercharged: bool (required)
+    //   - coordinates: map (required, { lat: number (-90..90), lng: number (-180..180) })
+    //   - lat: number (optional, -90..90)
+    //   - lng: number (optional, -180..180)
     //   - geohash: string (optional, 1..32 chars)
     //   - citizenNote: string (optional, 0..2000 chars)
     //   - detectedLanguage: string (optional, 1..32 chars)
     //   - englishSummary: string (optional, 1..2000 chars)
     //   - recommendedAction: string (optional, 1..1000 chars)
     //   - aiMode: string (optional, 1..64 chars)
-    //   - beforePhotoUrl: string | null (optional, <= 250000 chars if string; supports compressed base64 data URLs)
-    //   - photoUrl: string | null (optional, <= 250000 chars if string; supports compressed base64 data URLs)
-    //   - afterPhotoUrl: string | null (optional, <= 250000 chars; required non-empty string <= 250000 chars when status == 'resolved')
+    //   - amountPaid: number | null (optional, >= 0)
+    //   - officialRate: number | null (optional, >= 0)
+    //   - imageUrl: string | null (optional, <= 500000 chars if string)
+    //   - beforePhotoUrl: string | null (optional, <= 500000 chars if string)
+    //   - photoUrl: string | null (optional, <= 500000 chars if string)
+    //   - afterPhotoUrl: string | null (optional, <= 500000 chars; required non-empty string <= 500000 chars when status == 'resolved')
+    //   - resolutionImageUrl: string | null (optional, <= 500000 chars if string)
+    //   - aiVerifiedResolution: bool (optional)
     //   - resolutionNote: string | null (optional, <= 2000 chars if string)
-    //   - createdAt: number | timestamp (optional, immutable)
+    //   - status: string (required, 'pending' | 'in_progress' | 'resolved'; must be 'pending' on create)
+    //   - createdAt: number | timestamp (required, immutable)
     //   - resolvedAt: number | timestamp | null (optional)
+    //   - affectedCitizensCount: number (optional, 1..100000; updatable by authenticated users on non-resolved complaints for geo-duplicate merging)
+    //   - estimatedDepthCm: number | null (optional, >= 0)
+    //   - severityScore: number (optional, 1..10)
+    //   - recommendedDepartment: string (optional, 0..200 chars)
+    //   - landmark: string (optional, 0..300 chars)
+    //   - aiIssueCategory: string (optional, 0..100 chars)
+    //   - isValidRoadIssue: bool (optional)
+    //
+    // Collection: parkingAudits
+    // Document ID: {auditId}
+    // Fields:
+    //   - id: string (optional, 1..64 chars)
+    //   - citizenUid: string (required, 1..128 chars, == request.auth.uid on create)
+    //   - citizenName: string (optional, 1..100 chars)
+    //   - city: string (optional, 1..100 chars)
+    //   - municipalityId: string (required, 1..100 chars)
+    //   - vehicleType: string (required, 1..50 chars)
+    //   - durationHours: number | null (optional, >= 0)
+    //   - chargedAmount: number (required, 0..1000000)
+    //   - officialRatePerHour: number | null (optional, >= 0)
+    //   - officialTotalRate: number (required, 0..1000000)
+    //   - overchargeAmount: number | null (optional, >= 0)
+    //   - isOvercharged: bool (required)
+    //   - zone: string | null (optional, 0..200 chars)
+    //   - contractor: string | null (optional, 0..200 chars)
+    //   - imageUrl: string | null (optional, 0..500000 chars)
+    //   - status: string (optional, 1..50 chars)
+    //   - createdAt: number | timestamp (required)
+    //
+    // Collection: civic_reports (Legacy, public read-only)
+    // Document ID: {reportId}
     //
     // ===============================================================
 
@@ -85,18 +128,38 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || isValidString(data[field], minLen, maxLen);
     }
 
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidNullableNonNegativeNumber(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= 0);
+    }
+
+    function isValidTimeValue(val) {
+      return val is number || val is timestamp;
+    }
+
     function isValidOptionalTimeValue(data, field) {
-      return !(field in data) || data[field] is number || data[field] is timestamp;
+      return !(field in data) || isValidTimeValue(data[field]);
     }
 
     function isValidNullableTimeValue(data, field) {
-      return !(field in data) || data[field] == null || data[field] is number || data[field] is timestamp;
+      return !(field in data) || data[field] == null || isValidTimeValue(data[field]);
     }
 
     function isValidEmail(email) {
       return email is string &&
         email.size() <= 254 &&
         email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidCoordinates(coords) {
+      return coords is map &&
+        coords.keys().hasAll(['lat', 'lng']) &&
+        coords.keys().hasOnly(['lat', 'lng']) &&
+        coords.lat is number && coords.lat >= -90 && coords.lat <= 90 &&
+        coords.lng is number && coords.lng >= -180 && coords.lng <= 180;
     }
 
     function areImmutableFieldsUnchanged(fields) {
@@ -121,46 +184,101 @@ service cloud.firestore {
         isValidOptionalTimeValue(data, 'createdAt');
     }
 
-    function isValidCivicReport(data) {
+    function isValidComplaint(data) {
       return hasOnlyAllowedFields([
-          'id', 'citizenUid', 'citizenName', 'city', 'state', 'ward', 'category',
-          'severity', 'status', 'lat', 'lng', 'geohash', 'citizenNote',
-          'detectedLanguage', 'englishSummary', 'recommendedAction',
-          'aiMode', 'beforePhotoUrl', 'photoUrl', 'afterPhotoUrl',
-          'resolutionNote', 'createdAt', 'resolvedAt'
+          'id', 'citizenUid', 'citizenName', 'municipalityId', 'municipalityName',
+          'wardNo', 'wardArea', 'city', 'state', 'ward', 'category', 'severity',
+          'description', 'isOvercharged', 'coordinates', 'lat', 'lng', 'geohash',
+          'citizenNote', 'detectedLanguage', 'englishSummary', 'recommendedAction',
+          'aiMode', 'amountPaid', 'officialRate', 'imageUrl', 'beforePhotoUrl',
+          'photoUrl', 'afterPhotoUrl', 'resolutionImageUrl', 'aiVerifiedResolution',
+          'resolutionNote', 'status', 'createdAt',
+          'resolvedAt', 'affectedCitizensCount', 'estimatedDepthCm', 'severityScore',
+          'recommendedDepartment', 'landmark', 'aiIssueCategory', 'isValidRoadIssue'
         ]) &&
         hasRequiredFields([
-          'citizenUid', 'category', 'severity', 'status', 'lat', 'lng'
+          'citizenUid', 'municipalityId', 'municipalityName', 'wardNo',
+          'wardArea', 'category', 'description', 'isOvercharged',
+          'coordinates', 'status', 'createdAt'
+        ]) &&
+        isValidString(data.citizenUid, 1, 128) &&
+        isValidString(data.municipalityId, 1, 100) &&
+        isValidString(data.municipalityName, 1, 150) &&
+        data.wardNo is number && data.wardNo >= 0 && data.wardNo <= 10000 &&
+        isValidString(data.wardArea, 1, 150) &&
+        data.category in [
+          'waterlogging',
+          'parking_overcharge',
+          'drain_chokepoint',
+          'sanitation_waste',
+          'road_hazard'
+        ] &&
+        isValidString(data.description, 0, 2000) &&
+        data.isOvercharged is bool &&
+        isValidCoordinates(data.coordinates) &&
+        data.status in ['pending', 'in_progress', 'resolved'] &&
+        isValidTimeValue(data.createdAt) &&
+        (!('id' in data) || (data.id is string && data.id.size() <= 64)) &&
+        (!('citizenName' in data) || (data.citizenName is string && data.citizenName.size() <= 100)) &&
+        (!('city' in data) || (data.city is string && data.city.size() <= 100)) &&
+        (!('state' in data) || (data.state is string && data.state.size() <= 100)) &&
+        (!('ward' in data) || (data.ward is string && data.ward.size() <= 100)) &&
+        (!('severity' in data) || data.severity in ['critical', 'high', 'normal']) &&
+        (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
+        (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+        (!('geohash' in data) || (data.geohash is string && data.geohash.size() <= 32)) &&
+        (!('citizenNote' in data) || (data.citizenNote is string && data.citizenNote.size() <= 2000)) &&
+        (!('detectedLanguage' in data) || (data.detectedLanguage is string && data.detectedLanguage.size() <= 32)) &&
+        (!('englishSummary' in data) || (data.englishSummary is string && data.englishSummary.size() <= 2000)) &&
+        (!('recommendedAction' in data) || (data.recommendedAction is string && data.recommendedAction.size() <= 1000)) &&
+        (!('aiMode' in data) || (data.aiMode is string && data.aiMode.size() <= 64)) &&
+        (!('amountPaid' in data) || data.amountPaid == null || (data.amountPaid is number && data.amountPaid >= 0)) &&
+        (!('officialRate' in data) || data.officialRate == null || (data.officialRate is number && data.officialRate >= 0)) &&
+        (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 500000)) &&
+        (!('beforePhotoUrl' in data) || data.beforePhotoUrl == null || (data.beforePhotoUrl is string && data.beforePhotoUrl.size() <= 500000)) &&
+        (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500000)) &&
+        (!('afterPhotoUrl' in data) || data.afterPhotoUrl == null || (data.afterPhotoUrl is string && data.afterPhotoUrl.size() <= 500000)) &&
+        (!('resolutionImageUrl' in data) || data.resolutionImageUrl == null || (data.resolutionImageUrl is string && data.resolutionImageUrl.size() <= 500000)) &&
+        (!('aiVerifiedResolution' in data) || data.aiVerifiedResolution is bool) &&
+        (!('resolutionNote' in data) || data.resolutionNote == null || (data.resolutionNote is string && data.resolutionNote.size() <= 2000)) &&
+        (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is number || data.resolvedAt is timestamp) &&
+        (!('affectedCitizensCount' in data) || (data.affectedCitizensCount is number && data.affectedCitizensCount >= 1 && data.affectedCitizensCount <= 100000)) &&
+        (!('estimatedDepthCm' in data) || data.estimatedDepthCm == null || (data.estimatedDepthCm is number && data.estimatedDepthCm >= 0)) &&
+        (!('severityScore' in data) || (data.severityScore is number && data.severityScore >= 1 && data.severityScore <= 10)) &&
+        (!('recommendedDepartment' in data) || (data.recommendedDepartment is string && data.recommendedDepartment.size() <= 200)) &&
+        (!('landmark' in data) || (data.landmark is string && data.landmark.size() <= 300)) &&
+        (!('aiIssueCategory' in data) || (data.aiIssueCategory is string && data.aiIssueCategory.size() <= 100)) &&
+        (!('isValidRoadIssue' in data) || data.isValidRoadIssue is bool);
+    }
+
+    function isValidParkingAudit(data) {
+      return hasOnlyAllowedFields([
+          'id', 'citizenUid', 'citizenName', 'city', 'municipalityId',
+          'vehicleType', 'durationHours', 'chargedAmount', 'officialRatePerHour',
+          'officialTotalRate', 'overchargeAmount', 'isOvercharged', 'zone',
+          'contractor', 'imageUrl', 'status', 'createdAt'
+        ]) &&
+        hasRequiredFields([
+          'citizenUid', 'municipalityId', 'vehicleType', 'chargedAmount',
+          'officialTotalRate', 'isOvercharged', 'createdAt'
         ]) &&
         isValidOptionalString(data, 'id', 1, 64) &&
         isValidString(data.citizenUid, 1, 128) &&
         isValidOptionalString(data, 'citizenName', 1, 100) &&
         isValidOptionalString(data, 'city', 1, 100) &&
-        isValidOptionalString(data, 'state', 1, 100) &&
-        isValidOptionalString(data, 'ward', 1, 100) &&
-        data.category in [
-          'drain_chokepoint',
-          'waterlogging',
-          'overcharge_flag',
-          'sanitation_waste',
-          'road_hazard'
-        ] &&
-        data.severity in ['critical', 'high', 'normal'] &&
-        data.status in ['open', 'in_progress', 'resolved'] &&
-        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
-        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
-        isValidOptionalString(data, 'geohash', 1, 32) &&
-        isValidOptionalString(data, 'citizenNote', 0, 2000) &&
-        isValidOptionalString(data, 'detectedLanguage', 1, 32) &&
-        isValidOptionalString(data, 'englishSummary', 1, 2000) &&
-        isValidOptionalString(data, 'recommendedAction', 1, 1000) &&
-        isValidOptionalString(data, 'aiMode', 1, 64) &&
-        isValidNullableString(data, 'beforePhotoUrl', 1, 250000) &&
-        isValidNullableString(data, 'photoUrl', 1, 250000) &&
-        isValidNullableString(data, 'afterPhotoUrl', 1, 250000) &&
-        isValidNullableString(data, 'resolutionNote', 0, 2000) &&
-        isValidOptionalTimeValue(data, 'createdAt') &&
-        isValidNullableTimeValue(data, 'resolvedAt');
+        isValidString(data.municipalityId, 1, 100) &&
+        isValidString(data.vehicleType, 1, 50) &&
+        isValidNullableNonNegativeNumber(data, 'durationHours') &&
+        data.chargedAmount is number && data.chargedAmount >= 0 && data.chargedAmount <= 1000000 &&
+        isValidNullableNonNegativeNumber(data, 'officialRatePerHour') &&
+        data.officialTotalRate is number && data.officialTotalRate >= 0 && data.officialTotalRate <= 1000000 &&
+        isValidNullableNonNegativeNumber(data, 'overchargeAmount') &&
+        data.isOvercharged is bool &&
+        isValidNullableString(data, 'zone', 0, 200) &&
+        isValidNullableString(data, 'contractor', 0, 200) &&
+        isValidNullableString(data, 'imageUrl', 0, 500000) &&
+        isValidOptionalString(data, 'status', 1, 50) &&
+        isValidTimeValue(data.createdAt);
     }
 
     // ===============================================================
@@ -185,29 +303,63 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    match /civic_reports/{reportId} {
-      // Authenticated citizens can view Safe City Map, Monsoon Watch, and their own reports; officers can view all
-      allow read: if isAuthenticated();
+    match /complaints/{complaintId} {
+      // Public/guest visitors on /citizen, authenticated citizens, and officers can read public dashboard stats and complaints
+      allow read: if true;
 
-      // Authenticated citizens can file new 'open' reports under their own UID
+      // Authenticated citizens can file new 'pending' complaints under their own UID
       allow create: if isAuthenticated() &&
-        isValidCivicReport(request.resource.data) &&
+        isValidComplaint(request.resource.data) &&
         request.resource.data.citizenUid == request.auth.uid &&
-        request.resource.data.status == 'open';
+        request.resource.data.status == 'pending';
 
-      // Only Municipal Ward Officers can update ticket status, upload afterPhotoUrl, or add resolutionNote.
-      // Resolving a ticket requires a non-empty afterPhotoUrl string (up to 250000 chars).
-      allow update: if isOfficer() &&
-        isValidCivicReport(request.resource.data) &&
-        areImmutableFieldsUnchanged(['id', 'citizenUid', 'createdAt']) &&
-        (
-          request.resource.data.status != 'resolved' ||
-          (request.resource.data.afterPhotoUrl is string &&
-           request.resource.data.afterPhotoUrl.size() > 0 &&
-           request.resource.data.afterPhotoUrl.size() <= 250000)
+      // Only Municipal Ward Officers can update complaint status, upload afterPhotoUrl, or add resolutionNote.
+      // Resolving a complaint requires a non-empty afterPhotoUrl string (up to 500000 chars).
+      // Authenticated users may also perform geo-duplicate merging on non-resolved complaints by ONLY updating affectedCitizensCount.
+      allow update: if (
+          isOfficer() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'afterPhotoUrl', 'resolutionImageUrl', 'aiVerifiedResolution',
+            'resolutionNote', 'resolvedAt'
+          ]) &&
+          request.resource.data.status in ['pending', 'in_progress', 'resolved'] &&
+          isValidNullableString(request.resource.data, 'afterPhotoUrl', 0, 500000) &&
+          (!('resolutionImageUrl' in request.resource.data) || request.resource.data.resolutionImageUrl == null || (request.resource.data.resolutionImageUrl is string && request.resource.data.resolutionImageUrl.size() <= 500000)) &&
+          (!('aiVerifiedResolution' in request.resource.data) || request.resource.data.aiVerifiedResolution is bool) &&
+          isValidNullableString(request.resource.data, 'resolutionNote', 0, 2000) &&
+          isValidNullableTimeValue(request.resource.data, 'resolvedAt') &&
+          (
+            request.resource.data.status != 'resolved' ||
+            (request.resource.data.afterPhotoUrl is string &&
+             request.resource.data.afterPhotoUrl.size() > 0 &&
+             request.resource.data.afterPhotoUrl.size() <= 500000)
+          )
+        ) || (
+          isAuthenticated() &&
+          resource.data.status != 'resolved' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['affectedCitizensCount']) &&
+          request.resource.data.affectedCitizensCount is number &&
+          request.resource.data.affectedCitizensCount >= 1 &&
+          request.resource.data.affectedCitizensCount <= 100000
         );
 
       allow delete: if false;
+    }
+
+    match /parkingAudits/{auditId} {
+      allow read: if true;
+
+      allow create: if isAuthenticated() &&
+        isValidParkingAudit(request.resource.data) &&
+        request.resource.data.citizenUid == request.auth.uid;
+
+      allow update, delete: if false;
+    }
+
+    // Legacy collection kept public read-only for any legacy reads
+    match /civic_reports/{reportId} {
+      allow read: if true;
+      allow write: if false;
     }
 
     // Default deny all other collections and paths

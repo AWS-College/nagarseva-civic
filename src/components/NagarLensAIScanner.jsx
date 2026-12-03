@@ -1,0 +1,953 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  Camera,
+  Car,
+  CheckCircle2,
+  Crosshair,
+  Droplets,
+  FileWarning,
+  Gauge,
+  Loader2,
+  Lock,
+  MapPin,
+  Receipt,
+  ScanLine,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Upload,
+  Users,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { getMunicipalityById, getWardsForMunicipality } from '../data/wardsData';
+import {
+  analyzeWithNagarLensApi,
+  generateSampleFloodedStreetDataUrl,
+  generateSampleOverchargedSlipDataUrl,
+  normalizeScannerCityId,
+  OFFICIAL_TARIFFS,
+  SCANNER_CITIES,
+} from '../services/aiScannerService';
+import {
+  compressImageToDataUrl,
+  createParkingAudit,
+  submitOrMergeWaterloggingComplaint,
+} from '../services/civicStore';
+
+export default function NagarLensAIScanner({
+  selectedCity = 'kolkata',
+  lockedCity = null,
+  onRequireAuth,
+  onComplaintSubmitted,
+}) {
+  const { currentUser } = useAuth();
+  const [activeTab, setActiveTab] = useState('waterlogging'); // 'waterlogging' | 'parking'
+
+  const effectiveInitialCity = normalizeScannerCityId(lockedCity || selectedCity);
+
+  // Tab A state: Waterlogging & Road Condition Vision AI
+  const [cityA, setCityA] = useState(effectiveInitialCity);
+  const wardsForCityA = getWardsForMunicipality(cityA);
+  const [selectedWardNo, setSelectedWardNo] = useState(() => wardsForCityA[0]?.wardNo || 1);
+  const selectedWardObj =
+    wardsForCityA.find((w) => w.wardNo === Number(selectedWardNo)) ||
+    wardsForCityA[0] || { wardNo: 1, area: cityA };
+  const [coords, setCoords] = useState(() => {
+    const c = SCANNER_CITIES.find((item) => item.id === effectiveInitialCity) || SCANNER_CITIES[0];
+    return { lat: c.center[0], lng: c.center[1] };
+  });
+  const [landmark, setLandmark] = useState('');
+  const [gpsLoading, setGpsLoading] = useState(false);
+  const [gpsNote, setGpsNote] = useState('');
+  const [imageDataUrlA, setImageDataUrlA] = useState('');
+  const [analyzingA, setAnalyzingA] = useState(false);
+  const [aiResultA, setAiResultA] = useState(null);
+  const [editableComplaint, setEditableComplaint] = useState('');
+  const [submittingA, setSubmittingA] = useState(false);
+  const [submitFeedbackA, setSubmitFeedbackA] = useState(null);
+  const [errorA, setErrorA] = useState('');
+
+  // Tab B state: Parking Overcharge OCR Scanner
+  const [cityB, setCityB] = useState(effectiveInitialCity);
+  const [imageDataUrlB, setImageDataUrlB] = useState('');
+  const [analyzingB, setAnalyzingB] = useState(false);
+  const [auditResultB, setAuditResultB] = useState(null);
+  const [submittingB, setSubmittingB] = useState(false);
+  const [submitFeedbackB, setSubmitFeedbackB] = useState(null);
+  const [errorB, setErrorB] = useState('');
+
+  useEffect(() => {
+    const next = normalizeScannerCityId(lockedCity || selectedCity);
+    if (lockedCity || selectedCity !== 'all') {
+      setCityA(next);
+      setCityB(next);
+      const nextWards = getWardsForMunicipality(next);
+      if (nextWards[0]) setSelectedWardNo(nextWards[0].wardNo);
+      const c = SCANNER_CITIES.find((item) => item.id === next);
+      if (c) setCoords({ lat: c.center[0], lng: c.center[1] });
+    }
+  }, [lockedCity, selectedCity]);
+
+  const handleCityAChange = (nextCityId) => {
+    if (lockedCity) return;
+    setCityA(nextCityId);
+    const nextWards = getWardsForMunicipality(nextCityId);
+    if (nextWards[0]) setSelectedWardNo(nextWards[0].wardNo);
+    const c = SCANNER_CITIES.find((item) => item.id === nextCityId);
+    if (c) setCoords({ lat: c.center[0], lng: c.center[1] });
+  };
+
+  const handleCaptureGps = () => {
+    setGpsNote('');
+    if (!navigator.geolocation) {
+      setGpsNote('Geolocation not supported by browser.');
+      return;
+    }
+    setGpsLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setCoords({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+        });
+        setGpsNote('Live GPS coordinates locked.');
+        setGpsLoading(false);
+      },
+      () => {
+        setGpsNote('GPS permission denied; using selected city coordinates.');
+        setGpsLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 6000 }
+    );
+  };
+
+  const runWaterloggingAnalysis = async ({ dataUrl, isSample = false, targetCity = cityA, targetCoords = coords, targetLandmark = landmark }) => {
+    setErrorA('');
+    setSubmitFeedbackA(null);
+    setAnalyzingA(true);
+    try {
+      const result = await analyzeWithNagarLensApi({
+        mode: 'waterlogging',
+        imageBase64: dataUrl,
+        mimeType: 'image/jpeg',
+        city: targetCity,
+        ward: `Ward ${selectedWardObj.wardNo} · ${selectedWardObj.area}`,
+        location: targetCoords,
+        landmark: targetLandmark,
+        isSample,
+      });
+      setAiResultA(result);
+      setEditableComplaint(result.autoGeneratedComplaint || '');
+    } catch (err) {
+      setErrorA(err.message || 'Vision AI analysis failed.');
+    } finally {
+      setAnalyzingA(false);
+    }
+  };
+
+  const handleImageUploadA = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorA('');
+    setSubmitFeedbackA(null);
+    try {
+      const compressed = await compressImageToDataUrl(file, 800);
+      setImageDataUrlA(compressed);
+      await runWaterloggingAnalysis({ dataUrl: compressed, isSample: false });
+    } catch (err) {
+      setErrorA(err.message || 'Failed to compress image.');
+    }
+  };
+
+  const handleLoadSampleFloodedStreet = async () => {
+    const cityMeta = SCANNER_CITIES.find((c) => c.id === cityA) || SCANNER_CITIES[0];
+    const sampleCoords = { lat: cityMeta.center[0], lng: cityMeta.center[1] };
+    const sampleLandmark = cityMeta.landmark;
+    const sampleDataUrl = generateSampleFloodedStreetDataUrl(cityA);
+
+    setCoords(sampleCoords);
+    setLandmark(sampleLandmark);
+    setImageDataUrlA(sampleDataUrl);
+    await runWaterloggingAnalysis({
+      dataUrl: sampleDataUrl,
+      isSample: true,
+      targetCity: cityA,
+      targetCoords: sampleCoords,
+      targetLandmark: sampleLandmark,
+    });
+  };
+
+  const handleSubmitWaterlogging = async () => {
+    if (!currentUser) {
+      onRequireAuth?.('Sign in or register to submit your AI-verified civic complaint.');
+      return;
+    }
+    if (!aiResultA) return;
+    setErrorA('');
+    setSubmittingA(true);
+    try {
+      const muni = getMunicipalityById(cityA);
+
+      const res = await submitOrMergeWaterloggingComplaint({
+        municipalityId: muni.id,
+        municipalityName: muni.name,
+        city: muni.city,
+        state: muni.state,
+        wardNo: selectedWardObj.wardNo,
+        wardArea: landmark.trim() || selectedWardObj.area,
+        lat: coords.lat,
+        lng: coords.lng,
+        landmark,
+        description: editableComplaint,
+        issueCategory: aiResultA.issueCategory,
+        estimatedDepthCm: aiResultA.estimatedDepthCm,
+        severityScore: aiResultA.severityScore,
+        recommendedDepartment: aiResultA.recommendedDepartment,
+        isValidRoadIssue: aiResultA.isValidRoadIssue,
+        citizenUid: currentUser.uid,
+        citizenName: currentUser.name,
+        compressedImageUrl: imageDataUrlA,
+      });
+
+      setSubmitFeedbackA(res);
+      onComplaintSubmitted?.(res);
+    } catch (err) {
+      setErrorA(err.message || 'Failed to submit civic complaint.');
+    } finally {
+      setSubmittingA(false);
+    }
+  };
+
+  const runParkingAudit = async ({ dataUrl, isSample = false, targetCity = cityB }) => {
+    setErrorB('');
+    setSubmitFeedbackB(null);
+    setAnalyzingB(true);
+    try {
+      const result = await analyzeWithNagarLensApi({
+        mode: 'parking',
+        imageBase64: dataUrl,
+        mimeType: 'image/jpeg',
+        city: targetCity,
+        isSample,
+      });
+      setAuditResultB(result);
+    } catch (err) {
+      setErrorB(err.message || 'Parking OCR analysis failed.');
+    } finally {
+      setAnalyzingB(false);
+    }
+  };
+
+  const handleImageUploadB = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorB('');
+    setSubmitFeedbackB(null);
+    try {
+      const compressed = await compressImageToDataUrl(file, 800);
+      setImageDataUrlB(compressed);
+      await runParkingAudit({ dataUrl: compressed, isSample: false });
+    } catch (err) {
+      setErrorB(err.message || 'Failed to process receipt image.');
+    }
+  };
+
+  const handleLoadSampleOverchargedSlip = async () => {
+    const sampleDataUrl = generateSampleOverchargedSlipDataUrl(cityB);
+    setImageDataUrlB(sampleDataUrl);
+    await runParkingAudit({
+      dataUrl: sampleDataUrl,
+      isSample: true,
+      targetCity: cityB,
+    });
+  };
+
+  const handleSubmitVigilanceAlert = async () => {
+    if (!currentUser) {
+      onRequireAuth?.('Sign in or register to submit a Parking Vigilance Alert.');
+      return;
+    }
+    if (!auditResultB) return;
+    setErrorB('');
+    setSubmittingB(true);
+    try {
+      const muni = getMunicipalityById(cityB);
+      const saved = await createParkingAudit({
+        citizenUid: currentUser.uid,
+        citizenName: currentUser.name,
+        city: muni.city,
+        municipalityId: muni.id,
+        vehicleType: auditResultB.vehicleType,
+        durationHours: auditResultB.durationHours,
+        chargedAmount: auditResultB.chargedAmount,
+        officialRatePerHour: auditResultB.officialRatePerHour,
+        officialTotalRate: auditResultB.officialTotalRate,
+        overchargeAmount: auditResultB.overchargeAmount,
+        isOvercharged: auditResultB.isOvercharged,
+        zone: auditResultB.zone,
+        contractor: auditResultB.contractor,
+        imageUrl: imageDataUrlB,
+      });
+      setSubmitFeedbackB(saved);
+    } catch (err) {
+      setErrorB(err.message || 'Failed to submit parking vigilance alert.');
+    } finally {
+      setSubmittingB(false);
+    }
+  };
+
+  const activeTariffB = OFFICIAL_TARIFFS[cityB] || OFFICIAL_TARIFFS.kolkata;
+
+  const updateAuditField = (patch) => {
+    setAuditResultB((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...patch };
+      const vt = next.vehicleType === '2W' ? '2W' : '4W';
+      const durationHours = Math.max(1, Number(next.durationHours) || 1);
+      const chargedAmount = Math.max(0, Number(next.chargedAmount) || 0);
+      const officialRatePerHour = activeTariffB[vt];
+      const officialTotalRate = officialRatePerHour * durationHours;
+      const overchargeAmount = Math.max(0, chargedAmount - officialTotalRate);
+      return {
+        ...next,
+        vehicleType: vt,
+        durationHours,
+        chargedAmount,
+        officialRatePerHour,
+        officialTotalRate,
+        overchargeAmount,
+        isOvercharged: overchargeAmount > 0,
+      };
+    });
+  };
+
+  return (
+    <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/90 dark:border-slate-800 shadow-lg overflow-hidden">
+      {/* Hub Header & Two-Tab Switcher */}
+      <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950 text-white px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0">
+            <ScanLine className="w-5 h-5 text-emerald-400" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-base sm:text-lg font-extrabold tracking-tight">
+                Nagar Lens AI Scanner
+              </h2>
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                <Sparkles className="w-2.5 h-2.5" />
+                Vision + OCR
+              </span>
+            </div>
+            <p className="text-xs text-slate-300">
+              AI-verified road/waterlogging triage with 100m geo-deduplication &amp; parking tariff audit
+            </p>
+          </div>
+        </div>
+
+        <div className="inline-flex p-1 rounded-2xl bg-slate-800/90 border border-slate-700/80 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTab('waterlogging')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'waterlogging'
+                ? 'bg-emerald-500 text-white shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Droplets className="w-3.5 h-3.5" />
+            <span>Road &amp; Waterlogging AI</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('parking')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'parking'
+                ? 'bg-emerald-500 text-white shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Receipt className="w-3.5 h-3.5" />
+            <span>Parking OCR Audit</span>
+          </button>
+        </div>
+      </div>
+
+      {/* TAB A: Waterlogging & Road Condition Vision AI */}
+      {activeTab === 'waterlogging' && (
+        <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left Inputs */}
+          <div className="lg:col-span-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                1. Capture Location &amp; Street Photo
+              </h3>
+            </div>
+
+            {/* City Dropdown */}
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                Municipality
+              </label>
+              {lockedCity ? (
+                <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <span>{SCANNER_CITIES.find((c) => c.id === cityA)?.name}</span>
+                  <Lock className="w-3.5 h-3.5 text-emerald-500" />
+                </div>
+              ) : (
+                <select
+                  aria-label="Scanner City"
+                  value={cityA}
+                  onChange={(e) => handleCityAChange(e.target.value)}
+                  className="w-full text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                >
+                  {SCANNER_CITIES.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {/* GPS + Landmark */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  GPS Coordinates &amp; Landmark
+                </label>
+                <button
+                  type="button"
+                  onClick={handleCaptureGps}
+                  disabled={gpsLoading}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  {gpsLoading ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Crosshair className="w-3 h-3" />
+                  )}
+                  Capture GPS
+                </button>
+              </div>
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-600 dark:text-slate-300">
+                <MapPin className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>
+                  {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+                </span>
+              </div>
+              {gpsNote && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">{gpsNote}</p>
+              )}
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                  Ward
+                </label>
+                <select
+                  aria-label="Select Ward"
+                  value={selectedWardObj.wardNo}
+                  onChange={(e) => setSelectedWardNo(Number(e.target.value))}
+                  className="w-full text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                >
+                  {wardsForCityA.map((w) => (
+                    <option key={w.wardNo} value={w.wardNo}>
+                      Ward {w.wardNo} · {w.area}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <input
+                type="text"
+                value={landmark}
+                onChange={(e) => setLandmark(e.target.value)}
+                placeholder="Manual landmark (e.g., Near Park Street Metro Gate 2)"
+                className="w-full text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+              />
+            </div>
+
+            {/* Image Upload (Canvas Compressed <= 800px) */}
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                Road / Drain Photo (Auto-compressed max 800px)
+              </label>
+              <label className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-400 dark:hover:border-emerald-500 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer transition-colors">
+                {imageDataUrlA ? (
+                  <img
+                    src={imageDataUrlA}
+                    alt="Road condition preview"
+                    className="w-full h-40 object-cover rounded-xl"
+                  />
+                ) : (
+                  <>
+                    <Camera className="w-7 h-7 text-slate-400" />
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Upload street or waterlogging photo
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Resized client-side to ≤800px before AI scan
+                    </span>
+                  </>
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleImageUploadA}
+                  className="hidden"
+                />
+              </label>
+              {imageDataUrlA && (
+                <button
+                  type="button"
+                  onClick={() => runWaterloggingAnalysis({ dataUrl: imageDataUrlA, isSample: false })}
+                  disabled={analyzingA}
+                  className="mt-2.5 w-full py-2.5 rounded-xl bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  {analyzingA ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Running Vision AI Analysis...
+                    </>
+                  ) : (
+                    <>
+                      <ScanLine className="w-4 h-4" />
+                      Re-Analyze with Vision AI
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Right AI Result Card */}
+          <div className="lg:col-span-7 flex flex-col justify-between bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+            {errorA && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{errorA}</span>
+              </div>
+            )}
+
+            {analyzingA ? (
+              <div className="flex-1 flex flex-col items-center justify-center py-12 text-center space-y-3">
+                <Loader2 className="w-8 h-8 text-emerald-500 animate-spin" />
+                <p className="text-sm font-bold text-slate-800 dark:text-white">
+                  Inspecting street image with Nagar Lens Vision AI...
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Estimating water depth, severity score (1–10), and municipal department
+                </p>
+              </div>
+            ) : aiResultA ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
+                        aiResultA.isValidRoadIssue
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {aiResultA.isValidRoadIssue ? 'Valid Road Issue Verified' : 'Needs Manual Review'}
+                    </span>
+                    <span className="px-3 py-1 rounded-full text-xs font-bold bg-red-100 text-red-800 dark:bg-red-950/70 dark:text-red-300">
+                      {aiResultA.issueCategory}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {aiResultA.aiProvider || 'vision-ai'}
+                  </span>
+                </div>
+
+                {/* Metrics Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="bg-white dark:bg-slate-900 rounded-xl p-3.5 border border-slate-200 dark:border-slate-700">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Estimated Depth
+                    </p>
+                    <p className="font-display text-xl font-extrabold text-slate-900 dark:text-white mt-1">
+                      {aiResultA.estimatedDepthCm} cm
+                    </p>
+                  </div>
+
+                  <div className="bg-white dark:bg-slate-900 rounded-xl p-3.5 border border-slate-200 dark:border-slate-700">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                      <Gauge className="w-3 h-3" />
+                      Severity Score
+                    </p>
+                    <div className="flex items-baseline gap-1.5 mt-1">
+                      <span className="font-display text-xl font-extrabold text-red-600 dark:text-red-400">
+                        {aiResultA.severityScore}
+                      </span>
+                      <span className="text-xs text-slate-400">/ 10</span>
+                    </div>
+                  </div>
+
+                  <div className="bg-white dark:bg-slate-900 rounded-xl p-3.5 border border-slate-200 dark:border-slate-700">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                      <Building2 className="w-3 h-3" />
+                      Department
+                    </p>
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1.5 leading-snug">
+                      {aiResultA.recommendedDepartment}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Editable AI-Generated Complaint */}
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    Auto-Generated Municipal Complaint (Editable)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={editableComplaint}
+                    onChange={(e) => setEditableComplaint(e.target.value)}
+                    className="w-full text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                  />
+                </div>
+
+                {submitFeedbackA && (
+                  <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2.5">
+                    {submitFeedbackA.merged ? (
+                      <Users className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    )}
+                    <div>
+                      {submitFeedbackA.merged ? (
+                        <p className="font-bold">
+                          Geo-Duplicate Merged ({submitFeedbackA.distanceMeters}m away)! Ticket{' '}
+                          <span className="font-mono">{submitFeedbackA.ticket.id}</span> updated —
+                          Affected Citizens: {submitFeedbackA.ticket.affectedCitizensCount}
+                        </p>
+                      ) : (
+                        <p className="font-bold">
+                          Complaint Submitted! Ticket ID:{' '}
+                          <span className="font-mono">{submitFeedbackA.ticket.id}</span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleSubmitWaterlogging}
+                  disabled={submittingA || !editableComplaint.trim()}
+                  className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-emerald-500/20 cursor-pointer transition-colors"
+                >
+                  {submittingA ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
+                  Submit AI-Verified Complaint (100m Geo-Dedup)
+                </button>
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center py-12 text-center space-y-2">
+                <Upload className="w-8 h-8 text-slate-400" />
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                  Upload a street or waterlogging photo
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md">
+                  Vision AI will classify waterlogging or road damage, estimate depth in cm, assign a
+                  1–10 severity score, and merge duplicates within 100m.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB B: Parking Overcharge OCR Scanner */}
+      {activeTab === 'parking' && (
+        <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left Inputs */}
+          <div className="lg:col-span-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                1. Upload Parking Slip or Rate Board
+              </h3>
+            </div>
+
+            {/* City Selector + Baseline Tariff Info */}
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                Municipality
+              </label>
+              {lockedCity ? (
+                <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <span>{SCANNER_CITIES.find((c) => c.id === cityB)?.name}</span>
+                  <Lock className="w-3.5 h-3.5 text-emerald-500" />
+                </div>
+              ) : (
+                <select
+                  aria-label="Parking Audit City"
+                  value={cityB}
+                  onChange={(e) => setCityB(e.target.value)}
+                  className="w-full text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                >
+                  {SCANNER_CITIES.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="mt-2 px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800 text-[11px] font-semibold text-emerald-900 dark:text-emerald-200 flex items-center justify-between">
+                <span>Official Baseline Tariff:</span>
+                <span>
+                  2W: ₹{activeTariffB['2W']}/hr · 4W: ₹{activeTariffB['4W']}/hr
+                </span>
+              </div>
+            </div>
+
+            {/* Receipt Upload */}
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                Parking Receipt or Tariff Board Photo
+              </label>
+              <label className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-400 dark:hover:border-emerald-500 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer transition-colors">
+                {imageDataUrlB ? (
+                  <img
+                    src={imageDataUrlB}
+                    alt="Parking slip preview"
+                    className="w-full h-44 object-contain rounded-xl bg-slate-100 dark:bg-slate-900"
+                  />
+                ) : (
+                  <>
+                    <Receipt className="w-7 h-7 text-slate-400" />
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Upload parking slip or rate board
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      OCR extracts vehicle type, duration &amp; charged amount
+                    </span>
+                  </>
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleImageUploadB}
+                  className="hidden"
+                />
+              </label>
+              {imageDataUrlB && (
+                <button
+                  type="button"
+                  onClick={() => runParkingAudit({ dataUrl: imageDataUrlB, isSample: false })}
+                  disabled={analyzingB}
+                  className="mt-2.5 w-full py-2.5 rounded-xl bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  {analyzingB ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Scanning Receipt with OCR...
+                    </>
+                  ) : (
+                    <>
+                      <ScanLine className="w-4 h-4" />
+                      Re-Scan Receipt
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Right Side-by-Side Parking Audit Card */}
+          <div className="lg:col-span-7 flex flex-col justify-between bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+            {errorB && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{errorB}</span>
+              </div>
+            )}
+
+            {analyzingB ? (
+              <div className="flex-1 flex flex-col items-center justify-center py-12 text-center space-y-3">
+                <Loader2 className="w-8 h-8 text-emerald-500 animate-spin" />
+                <p className="text-sm font-bold text-slate-800 dark:text-white">
+                  Extracting fare &amp; contractor details via OCR...
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Comparing against official municipal parking tariff
+                </p>
+              </div>
+            ) : auditResultB ? (
+              <div className="space-y-4">
+                {auditResultB.needsManualConfirm && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+                    Live OCR could not extract figures automatically — enter or verify the receipt values below to audit.
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {auditResultB.isOvercharged ? (
+                    <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-extrabold uppercase tracking-wider bg-red-600 text-white shadow-sm">
+                      <ShieldAlert className="w-4 h-4" />
+                      OVERCHARGED BY ₹{auditResultB.overchargeAmount}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-extrabold uppercase tracking-wider bg-emerald-600 text-white shadow-sm">
+                      <CheckCircle2 className="w-4 h-4" />
+                      FAIR RATE
+                    </span>
+                  )}
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {auditResultB.aiProvider || 'ocr-audit'}
+                  </span>
+                </div>
+
+                {/* Side-by-Side Comparison */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div
+                    className={`rounded-2xl p-4 border-2 ${
+                      auditResultB.isOvercharged
+                        ? 'bg-red-50/70 dark:bg-red-950/30 border-red-300 dark:border-red-800'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Charged Amount (Receipt)
+                    </p>
+                    <p
+                      className={`font-display text-3xl font-extrabold mt-1 ${
+                        auditResultB.isOvercharged
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      ₹{auditResultB.chargedAmount}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Billed for {auditResultB.durationHours} hr(s) · {auditResultB.vehicleType}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl p-4 border-2 bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                      Official Municipal Rate
+                    </p>
+                    <p className="font-display text-3xl font-extrabold text-emerald-700 dark:text-emerald-300 mt-1">
+                      ₹{auditResultB.officialTotalRate}
+                    </p>
+                    <p className="text-xs text-emerald-800/80 dark:text-emerald-200/80 mt-1">
+                      ₹{auditResultB.officialRatePerHour}/hr × {auditResultB.durationHours} hr(s)
+                    </p>
+                  </div>
+                </div>
+
+                {/* Extracted Details (Editable for Real-Time Verification) */}
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label className="text-slate-400 font-semibold uppercase text-[10px] block mb-1">
+                      Vehicle Type
+                    </label>
+                    <select
+                      value={auditResultB.vehicleType}
+                      onChange={(e) => updateAuditField({ vehicleType: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 font-bold text-slate-800 dark:text-slate-100"
+                    >
+                      <option value="2W">2-Wheeler</option>
+                      <option value="4W">4-Wheeler</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-slate-400 font-semibold uppercase text-[10px] block mb-1">
+                      Duration (Hours)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="72"
+                      value={auditResultB.durationHours}
+                      onChange={(e) => updateAuditField({ durationHours: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 font-bold text-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-400 font-semibold uppercase text-[10px] block mb-1">
+                      Charged Amount (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={auditResultB.chargedAmount}
+                      onChange={(e) => updateAuditField({ chargedAmount: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 font-bold text-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="text-slate-400 font-semibold uppercase text-[10px] block mb-1">
+                      Extracted Parking Zone
+                    </label>
+                    <input
+                      type="text"
+                      value={auditResultB.zone}
+                      placeholder="e.g., Axis Mall Parking / Park Street Zone B"
+                      onChange={(e) => updateAuditField({ zone: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 font-bold text-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-400 font-semibold uppercase text-[10px] block mb-1">
+                      Contractor / Attendant
+                    </label>
+                    <input
+                      type="text"
+                      value={auditResultB.contractor}
+                      placeholder="Operator name"
+                      onChange={(e) => updateAuditField({ contractor: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 font-bold text-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                {submitFeedbackB && (
+                  <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="font-bold">
+                      Vigilance Alert logged to Firestore (parkingAudits)! Audit ID:{' '}
+                      <span className="font-mono">{submitFeedbackB.id}</span>
+                    </span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleSubmitVigilanceAlert}
+                  disabled={submittingB}
+                  className="w-full py-3 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-red-600/20 cursor-pointer transition-colors"
+                >
+                  {submittingB ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FileWarning className="w-4 h-4" />
+                  )}
+                  Submit Vigilance Alert
+                </button>
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center py-12 text-center space-y-2">
+                <Receipt className="w-8 h-8 text-slate-400" />
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                  Upload a parking slip or tariff board photo
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md">
+                  OCR will extract the charged fare, vehicle type, duration, zone, and contractor to
+                  flag municipal tariff violations.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

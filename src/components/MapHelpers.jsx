@@ -14,6 +14,25 @@ export function MapViewportController({ center, zoom }) {
   return null;
 }
 
+export function RouteBoundsController({ path }) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (Array.isArray(path) && path.length >= 2) {
+      try {
+        const bounds = L.latLngBounds(path);
+        if (bounds.isValid()) {
+          map.fitBounds(bounds, { padding: [48, 48], maxZoom: 15, animate: true });
+        }
+      } catch {
+        // ignore invalid bounds
+      }
+    }
+  }, [path, map]);
+
+  return null;
+}
+
 const SEVERITY_COLORS = {
   critical: { fill: '#ef4444', ring: '#fecaca', label: 'CRITICAL' },
   high: { fill: '#f59e0b', ring: '#fde68a', label: 'HIGH' },
@@ -58,9 +77,16 @@ export function createIssueMarkerIcon(severity, status, isSelected = false) {
   });
 }
 
-export function createAmenityMarkerIcon(type) {
+export function createAmenityMarkerIcon(type, source = 'municipal') {
   const isParking = type === 'parking';
-  const bg = isParking ? '#0f172a' : '#059669';
+  const isGoogle = source === 'google_places';
+  const bg = isGoogle
+    ? isParking
+      ? '#1e40af'
+      : '#0d9488'
+    : isParking
+    ? '#0f172a'
+    : '#059669';
   const symbol = isParking ? 'P' : 'WC';
 
   return L.divIcon({
@@ -84,6 +110,29 @@ export function createAmenityMarkerIcon(type) {
         font-size:11px;
         letter-spacing:-0.02em;
       ">${symbol}</div>
+    `,
+  });
+}
+
+export function createUserLocationMarkerIcon() {
+  return L.divIcon({
+    className: 'custom-civic-marker',
+    iconSize: [34, 34],
+    iconAnchor: [17, 17],
+    popupAnchor: [0, -18],
+    html: `
+      <div style="position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
+        <span class="marker-pulse-ring" style="position:absolute;inset:-4px;border-radius:9999px;background:#3b82f6;opacity:0.35;"></span>
+        <div style="
+          position:relative;
+          width:18px;
+          height:18px;
+          border-radius:9999px;
+          background:#2563eb;
+          border:3px solid #ffffff;
+          box-shadow:0 4px 12px rgba(37,99,235,0.45);
+        "></div>
+      </div>
     `,
   });
 }

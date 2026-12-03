@@ -1,5 +1,5 @@
 {
-  "name": "nagarseva-civic-grid",
+  "name": "nagarlens-civic-platform",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@google/genai": "^3.6.1",
     "firebase": "^11.9.1",
     "geofire-common": "^6.0.0",
     "leaflet": "^1.9.4",

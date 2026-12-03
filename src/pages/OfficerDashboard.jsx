@@ -1,58 +1,104 @@
-import { useMemo, useState } from 'react';
-import { MapContainer, Marker, Popup, TileLayer } from 'react-leaflet';
+import { useEffect, useMemo, useState } from 'react';
+import { MapContainer, Marker, Polygon, Popup, TileLayer } from 'react-leaflet';
 import {
-  AlertTriangle,
   CheckCircle2,
-  Database,
   Droplets,
   Filter,
-  Loader2,
+  IndianRupee,
+  Lock,
   MapPin,
   Search,
+  ShieldCheck,
   Sparkles,
   Wrench,
 } from 'lucide-react';
 import { CITIES, ISSUE_CATEGORIES } from '../data/seedData';
+import { MUNICIPALITIES, getMunicipalityById, getWardsForMunicipality } from '../data/wardsData';
 import { MapViewportController, createIssueMarkerIcon } from '../components/MapHelpers';
 import ResolveTicketModal from '../components/ResolveTicketModal';
-import { seedKolkataAndHaldiaWards, updateIssueStatus } from '../services/civicStore';
+import { subscribeToParkingAudits, updateIssueStatus } from '../services/civicStore';
+import { useAuth } from '../context/AuthContext';
 
-export default function OfficerDashboard({ issues, selectedCity, onCityChange }) {
+export default function OfficerDashboard({ issues, selectedCity }) {
+  const { currentUser } = useAuth();
+  const [cityFilter, setCityFilter] = useState(() =>
+    currentUser?.city ? getMunicipalityById(currentUser.city).id : 'all'
+  );
   const [severityFilter, setSeverityFilter] = useState('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [wardFilter, setWardFilter] = useState('all');
+  const [overchargedOnly, setOverchargedOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState('active');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedIssueId, setSelectedIssueId] = useState(null);
   const [resolvingIssue, setResolvingIssue] = useState(null);
-  const [seeding, setSeeding] = useState(false);
-  const [seedMessage, setSeedMessage] = useState('');
+  const [parkingAudits, setParkingAudits] = useState([]);
+
+  useEffect(() => {
+    const unsub = subscribeToParkingAudits(
+      (items) => setParkingAudits(items),
+      (err) => console.error('Parking audits error:', err)
+    );
+    return () => {
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (currentUser?.city) {
+      setCityFilter(getMunicipalityById(currentUser.city).id);
+    }
+  }, [currentUser?.city]);
+
+  const activeMunicipality = useMemo(
+    () =>
+      getMunicipalityById(
+        currentUser?.city || (cityFilter !== 'all' ? cityFilter : selectedCity) || 'Haldia'
+      ),
+    [currentUser?.city, cityFilter, selectedCity]
+  );
 
   const cityScopedIssues = useMemo(() => {
-    if (selectedCity === 'all') return issues;
-    return issues.filter((i) => i.city === selectedCity);
-  }, [issues, selectedCity]);
+    if (!currentUser?.city && cityFilter === 'all') return issues;
+    return issues.filter(
+      (i) =>
+        i.city === activeMunicipality.city ||
+        i.municipalityId === activeMunicipality.id
+    );
+  }, [issues, activeMunicipality, currentUser?.city, cityFilter]);
+
+  const cityScopedAudits = useMemo(() => {
+    if (!currentUser?.city && cityFilter === 'all') return parkingAudits;
+    return parkingAudits.filter(
+      (a) =>
+        a.municipalityId === activeMunicipality.id ||
+        a.city === activeMunicipality.city
+    );
+  }, [parkingAudits, activeMunicipality, currentUser?.city, cityFilter]);
 
   const kpis = useMemo(() => {
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-    const todayMs = startOfToday.getTime();
-
-    const criticalHazards = cityScopedIssues.filter(
-      (i) => i.severity === 'critical' && i.status !== 'resolved'
-    ).length;
-
-    const activeDrainChokepoints = cityScopedIssues.filter(
+    const activeFloodHotspots = cityScopedIssues.filter(
       (i) =>
         (i.category === 'drain_chokepoint' || i.category === 'waterlogging') &&
         i.status !== 'resolved'
     ).length;
 
-    const resolvedToday = cityScopedIssues.filter(
-      (i) => i.status === 'resolved' && (!i.resolvedAt || i.resolvedAt >= todayMs)
+    const overchargedComplaints = cityScopedIssues.filter(
+      (i) => i.isOvercharged && i.status !== 'resolved'
     ).length;
+    const overchargedAudits = cityScopedAudits.filter((a) => a.isOvercharged).length;
+    const parkingOverchargesFlagged = overchargedComplaints + overchargedAudits;
 
-    return { criticalHazards, activeDrainChokepoints, resolvedToday };
-  }, [cityScopedIssues]);
+    const resolvedTickets = cityScopedIssues.filter((i) => i.status === 'resolved');
+    const verifiedFixes = resolvedTickets.length;
+    const aiVerifiedCount = resolvedTickets.filter((i) => i.aiVerifiedResolution).length;
+
+    return { activeFloodHotspots, parkingOverchargesFlagged, verifiedFixes, aiVerifiedCount };
+  }, [cityScopedIssues, cityScopedAudits]);
+
+  const availableWards = useMemo(() => {
+    return getWardsForMunicipality(activeMunicipality.id);
+  }, [activeMunicipality]);
 
   const filteredQueue = useMemo(() => {
     return cityScopedIssues.filter((issue) => {
@@ -60,42 +106,34 @@ export default function OfficerDashboard({ issues, selectedCity, onCityChange })
       if (statusFilter === 'resolved' && issue.status !== 'resolved') return false;
       if (severityFilter !== 'all' && issue.severity !== severityFilter) return false;
       if (categoryFilter !== 'all' && issue.category !== categoryFilter) return false;
+      if (wardFilter !== 'all' && String(issue.wardNo) !== String(wardFilter)) return false;
+      if (overchargedOnly && !issue.isOvercharged) return false;
 
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
-        const hay = `${issue.id} ${issue.ward} ${issue.city} ${issue.englishSummary} ${issue.citizenNote}`.toLowerCase();
+        const hay = `${issue.id} ${issue.ward} ${issue.wardNo || ''} ${issue.wardArea || ''} ${issue.city} ${issue.englishSummary} ${issue.citizenNote}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [cityScopedIssues, statusFilter, severityFilter, categoryFilter, searchTerm]);
+  }, [cityScopedIssues, statusFilter, severityFilter, categoryFilter, wardFilter, overchargedOnly, searchTerm]);
 
   const mapFocus = useMemo(() => {
     if (selectedIssueId) {
       const found = cityScopedIssues.find((i) => i.id === selectedIssueId);
       if (found) return { center: [found.lat, found.lng], zoom: 15 };
     }
-    const cityMeta = CITIES.find((c) => c.id === selectedCity) || CITIES[0];
-    return { center: cityMeta.center, zoom: cityMeta.zoom };
-  }, [selectedIssueId, cityScopedIssues, selectedCity]);
+    return { center: activeMunicipality.center, zoom: activeMunicipality.zoom };
+  }, [selectedIssueId, cityScopedIssues, activeMunicipality]);
 
-  const handleSeed = async () => {
-    setSeeding(true);
-    setSeedMessage('');
-    try {
-      const count = await seedKolkataAndHaldiaWards();
-      setSeedMessage(`Synced ${count} sample ward tickets (Kolkata, Haldia, Patna, Ranchi).`);
-    } catch (err) {
-      setSeedMessage(err.message || 'Failed to seed ward data.');
-    } finally {
-      setSeeding(false);
-    }
-  };
+  const selectedMuniBoundary = useMemo(() => {
+    return activeMunicipality.boundaryPolygon || null;
+  }, [activeMunicipality]);
 
   return (
     <div className="min-h-[calc(100vh-92px)] bg-slate-50/80 dark:bg-slate-950 pb-12 transition-colors duration-200">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 space-y-5">
-        {/* Operations Header */}
+        {/* Operations Header (Single locked municipality in top navbar; no duplicate dropdown or seed button) */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
@@ -107,80 +145,24 @@ export default function OfficerDashboard({ issues, selectedCity, onCityChange })
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={selectedCity}
-              onChange={(e) => {
-                setSelectedIssueId(null);
-                onCityChange(e.target.value);
-              }}
-              className="text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-            >
-              {CITIES.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-
-            <button
-              type="button"
-              onClick={handleSeed}
-              disabled={seeding}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-emerald-500 hover:bg-slate-800 dark:hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer transition-colors"
-            >
-              {seeding ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Database className="w-3.5 h-3.5 text-emerald-400 dark:text-white" />
-              )}
-              Seed Kolkata & Haldia Wards
-            </button>
+          <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 self-start md:self-auto">
+            <Lock className="w-3.5 h-3.5 text-emerald-500" />
+            <span>{activeMunicipality.name}</span>
           </div>
         </div>
 
-        {seedMessage && (
-          <div className="px-4 py-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
-            <span>{seedMessage}</span>
-            <button
-              type="button"
-              onClick={() => setSeedMessage('')}
-              className="text-emerald-700 dark:text-emerald-300 font-bold cursor-pointer"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {/* 3 KPI Summary Cards */}
+        {/* 3 Live KPI Summary Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                Critical Hazards
+                Active Flood Hotspots
               </p>
               <p className="font-display text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
-                {kpis.criticalHazards}
-              </p>
-              <p className="text-[11px] text-red-600 dark:text-red-400 font-medium mt-0.5">
-                Immediate ward dispatch
-              </p>
-            </div>
-            <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-500/15 border border-red-100 dark:border-red-500/20 flex items-center justify-center">
-              <AlertTriangle className="w-6 h-6 text-red-500" />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                Active Drain Chokepoints
-              </p>
-              <p className="font-display text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
-                {kpis.activeDrainChokepoints}
+                {kpis.activeFloodHotspots}
               </p>
               <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium mt-0.5">
-                Monsoon flood watch
+                Waterlogging &amp; drain watch
               </p>
             </div>
             <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-500/15 border border-amber-100 dark:border-amber-500/20 flex items-center justify-center">
@@ -191,13 +173,30 @@ export default function OfficerDashboard({ issues, selectedCity, onCityChange })
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                Resolved Today
+                Parking Overcharges Flagged
               </p>
               <p className="font-display text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
-                {kpis.resolvedToday}
+                {kpis.parkingOverchargesFlagged}
+              </p>
+              <p className="text-[11px] text-red-600 dark:text-red-400 font-medium mt-0.5">
+                Vigilance fare violations
+              </p>
+            </div>
+            <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-500/15 border border-red-100 dark:border-red-500/20 flex items-center justify-center">
+              <IndianRupee className="w-6 h-6 text-red-500" />
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
+            <div>
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                Verified Fixes
+              </p>
+              <p className="font-display text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
+                {kpis.verifiedFixes}
               </p>
               <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mt-0.5">
-                Verified with After-photo
+                {kpis.aiVerifiedCount} AI-verified clear
               </p>
             </div>
             <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-100 dark:border-emerald-500/20 flex items-center justify-center">
@@ -241,6 +240,19 @@ export default function OfficerDashboard({ issues, selectedCity, onCityChange })
                   url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                 />
                 <MapViewportController center={mapFocus.center} zoom={mapFocus.zoom} />
+
+                {selectedMuniBoundary && (
+                  <Polygon
+                    positions={selectedMuniBoundary}
+                    pathOptions={{
+                      color: '#10b981',
+                      weight: 2.5,
+                      fillColor: '#10b981',
+                      fillOpacity: 0.1,
+                      dashArray: '6 4',
+                    }}
+                  />
+                )}
 
                 {filteredQueue.map((issue) => (
                   <Marker
@@ -329,7 +341,7 @@ export default function OfficerDashboard({ issues, selectedCity, onCityChange })
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -342,6 +354,55 @@ export default function OfficerDashboard({ issues, selectedCity, onCityChange })
                 </div>
 
                 <select
+                  aria-label="Filter by City"
+                  value={cityFilter}
+                  onChange={(e) => {
+                    setCityFilter(e.target.value);
+                    setWardFilter('all');
+                  }}
+                  disabled={Boolean(currentUser?.city)}
+                  className="text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200 disabled:opacity-70"
+                >
+                  {!currentUser?.city && <option value="all">All Cities</option>}
+                  {MUNICIPALITIES.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.shortName}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Filter by Issue Type"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className="text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200"
+                >
+                  <option value="all">All Issue Types</option>
+                  {ISSUE_CATEGORIES.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Filter by Ward Number"
+                  value={wardFilter}
+                  onChange={(e) => setWardFilter(e.target.value)}
+                  disabled={availableWards.length === 0}
+                  className="text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200 disabled:opacity-50"
+                >
+                  <option value="all">
+                    {availableWards.length > 0 ? `All Wards (${availableWards.length})` : 'Select City for Wards'}
+                  </option>
+                  {availableWards.map((w) => (
+                    <option key={w.wardNo} value={w.wardNo}>
+                      Ward {w.wardNo} · {w.area.split('·')[0].trim()}
+                    </option>
+                  ))}
+                </select>
+
+                <select
                   value={severityFilter}
                   onChange={(e) => setSeverityFilter(e.target.value)}
                   className="text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200"
@@ -352,18 +413,18 @@ export default function OfficerDashboard({ issues, selectedCity, onCityChange })
                   <option value="normal">Normal Only</option>
                 </select>
 
-                <select
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200"
+                <button
+                  type="button"
+                  onClick={() => setOverchargedOnly((prev) => !prev)}
+                  className={`inline-flex items-center justify-center gap-1.5 text-xs font-bold rounded-xl px-2.5 py-1.5 border transition-colors cursor-pointer ${
+                    overchargedOnly
+                      ? 'bg-red-600 text-white border-red-600'
+                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                  }`}
                 >
-                  <option value="all">All Categories</option>
-                  {ISSUE_CATEGORIES.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
+                  <IndianRupee className="w-3.5 h-3.5" />
+                  <span>Overcharged Only</span>
+                </button>
               </div>
             </div>
 
@@ -419,6 +480,11 @@ export default function OfficerDashboard({ issues, selectedCity, onCityChange })
                               <span className="text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-full">
                                 {issue.category.replace('_', ' ')}
                               </span>
+                              {issue.isOvercharged && issue.amountPaid != null && (
+                                <span className="text-[10px] font-bold bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 px-2 py-0.5 rounded-full">
+                                  Paid ₹{issue.amountPaid} (Official ₹{issue.officialRate ?? '—'})
+                                </span>
+                              )}
                             </div>
                             <span className="text-[10px] font-mono text-slate-400 shrink-0">
                               #{issue.geohash?.slice(0, 7)}
@@ -445,7 +511,7 @@ export default function OfficerDashboard({ issues, selectedCity, onCityChange })
                               className="flex items-center gap-1.5 shrink-0"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              {issue.status === 'open' && (
+                              {(issue.status === 'pending' || issue.status === 'open') && (
                                 <button
                                   type="button"
                                   onClick={() => updateIssueStatus(issue.id, 'in_progress', issue.docId)}
@@ -465,7 +531,15 @@ export default function OfficerDashboard({ issues, selectedCity, onCityChange })
                                 </button>
                               ) : (
                                 <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                                  <Sparkles className="w-3 h-3" /> Verified
+                                  {issue.aiVerifiedResolution ? (
+                                    <>
+                                      <ShieldCheck className="w-3.5 h-3.5" /> AI Verified Clear
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Sparkles className="w-3 h-3" /> Verified
+                                    </>
+                                  )}
                                 </span>
                               )}
                             </div>

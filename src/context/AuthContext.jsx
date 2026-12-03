@@ -3,10 +3,11 @@ import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { auth, db, isFirebaseConfigured } from '../lib/firebase';
+import { auth, db, googleProvider, isFirebaseConfigured } from '../lib/firebase';
 
 const AuthContext = createContext(null);
 const DEMO_USER_KEY = 'nagarseva_demo_user_v1';
@@ -46,17 +47,11 @@ export function AuthProvider({ children }) {
 
         try {
           const userSnap = await getDoc(doc(db, 'users', firebaseUser.uid));
-          if (userSnap.exists()) {
+          if (userSnap.exists() && userSnap.data().city && userSnap.data().ward) {
             setCurrentUser({ uid: firebaseUser.uid, ...userSnap.data() });
           } else {
-            setCurrentUser({
-              uid: firebaseUser.uid,
-              email: firebaseUser.email,
-              name: firebaseUser.displayName || 'Citizen',
-              role: 'citizen',
-              city: 'Kolkata',
-              ward: 'KMC Ward 63',
-            });
+            // Incomplete Google onboarding or missing profile
+            setCurrentUser(null);
           }
         } catch (err) {
           console.error('Failed to load user profile:', err);
@@ -171,6 +166,64 @@ export function AuthProvider({ children }) {
     return DEMO_OFFICER_PROFILE;
   };
 
+  const loginWithGoogle = async () => {
+    if (!isFirebaseConfigured || !auth || !db || !googleProvider) {
+      throw new Error('Firebase Google Authentication is not configured.');
+    }
+
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const snap = await getDoc(doc(db, 'users', cred.user.uid));
+
+      if (snap.exists()) {
+        const data = snap.data();
+        if (data.role === 'officer') {
+          await signOut(auth);
+          throw new Error('This account is registered as a Ward Officer. Please use /officer-login.');
+        }
+        if (data.city && data.ward) {
+          const profile = { uid: cred.user.uid, ...data };
+          setCurrentUser(profile);
+          return { needsOnboarding: false, profile };
+        }
+      }
+
+      return {
+        needsOnboarding: true,
+        firebaseUser: {
+          uid: cred.user.uid,
+          email: cred.user.email || '',
+          displayName: cred.user.displayName || 'Citizen',
+        },
+      };
+    } catch (err) {
+      if (err?.code === 'auth/unauthorized-domain') {
+        throw new Error(
+          'This domain is not authorized for Google Sign-In. Please verify "localhost" (and your deployed domain) under Firebase Console → Authentication → Settings → Authorized domains.'
+        );
+      }
+      throw err;
+    }
+  };
+
+  const completeGoogleOnboarding = async ({ uid, name, email, city, ward }) => {
+    const profile = {
+      uid,
+      name: (name || 'Citizen').trim(),
+      email: (email || '').trim(),
+      role: 'citizen',
+      city: city || 'Kolkata',
+      ward: ward?.trim() || `${city || 'Kolkata'} Ward 1`,
+      createdAt: Date.now(),
+    };
+
+    if (isFirebaseConfigured && db) {
+      await setDoc(doc(db, 'users', uid), profile, { merge: true });
+    }
+    setCurrentUser(profile);
+    return profile;
+  };
+
   const logout = async () => {
     localStorage.removeItem(DEMO_USER_KEY);
     if (isFirebaseConfigured && auth && auth.currentUser) {
@@ -187,6 +240,8 @@ export function AuthProvider({ children }) {
         registerCitizen,
         loginCitizen,
         loginOfficer,
+        loginWithGoogle,
+        completeGoogleOnboarding,
         demoCitizenLogin,
         demoOfficerLogin,
         logout,

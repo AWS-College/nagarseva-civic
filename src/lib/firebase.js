@@ -1,5 +1,5 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import { getAI, GoogleAIBackend } from 'firebase/ai';
@@ -24,6 +24,7 @@ let auth = null;
 let db = null;
 let storage = null;
 let ai = null;
+let googleProvider = null;
 
 if (isFirebaseConfigured) {
   app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
@@ -31,6 +32,8 @@ if (isFirebaseConfigured) {
   db = getFirestore(app);
   storage = getStorage(app);
   ai = getAI(app, { backend: new GoogleAIBackend() });
+  googleProvider = new GoogleAuthProvider();
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
 }
 
-export { app, auth, db, storage, ai };
+export { app, auth, db, storage, ai, googleProvider };

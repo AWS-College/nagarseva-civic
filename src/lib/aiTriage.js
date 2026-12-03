@@ -73,6 +73,7 @@ function classifyIssueLocally({ note, category, city, ward }) {
   } else if (
     category === 'road_hazard' ||
     category === 'overcharge_flag' ||
+    category === 'parking_overcharge' ||
     highTerms.some((t) => text.includes(t))
   ) {
     severity = 'high';
@@ -81,6 +82,7 @@ function classifyIssueLocally({ note, category, city, ward }) {
   const categorySummaryMap = {
     drain_chokepoint: 'Stormwater drain chokepoint reported requiring immediate desilting',
     waterlogging: 'Severe street waterlogging affecting pedestrian and vehicle movement',
+    parking_overcharge: 'Unauthorized parking fee overcharge flagged by citizen',
     overcharge_flag: 'Unauthorized parking or civic fee overcharge flagged by citizen',
     sanitation_waste: 'Accumulated solid waste / sanitation overflow needing clearance',
     road_hazard: 'Road surface hazard / deep pothole posing commuter risk',
@@ -89,6 +91,7 @@ function classifyIssueLocally({ note, category, city, ward }) {
   const actionMap = {
     drain_chokepoint: 'Dispatch desilting crew & gully sucker unit',
     waterlogging: 'Deploy portable dewatering pump & clear catch-pits',
+    parking_overcharge: 'Send enforcement inspector & verify rate board',
     overcharge_flag: 'Send enforcement inspector & verify rate board',
     sanitation_waste: 'Assign compactor van & ward sanitation team',
     road_hazard: 'Place safety cones & schedule cold-mix patch',
